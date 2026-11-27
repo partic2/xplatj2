@@ -108,9 +108,11 @@ public class PxprpcBroadcastReceiverAdapter extends BroadcastReceiver implements
         }
 
     }
-
+    public boolean isClosed=false;
     @Override
     public void close() throws IOException {
+        if(isClosed)return;
+        isClosed=true;
         //Reject pending calls before the receiver stops producing events.
         for(EventDispatcher e:this.dispatcher){
             try{

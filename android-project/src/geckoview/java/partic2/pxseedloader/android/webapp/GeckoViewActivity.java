@@ -74,11 +74,39 @@ public class GeckoViewActivity extends Activity {
         }
     }
 
+    public class MyPermissionDelegate implements GeckoSession.PermissionDelegate {
+
+        @Override
+        public void onAndroidPermissionsRequest(GeckoSession session,
+                                                String[] permissions,
+                                                Callback callback) {
+            callback.grant();
+        }
+
+        @Override
+        public GeckoResult<Integer> onContentPermissionRequest(GeckoSession session,
+                                                               ContentPermission perm) {
+            return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW);
+        }
+
+        @Override
+        public void onMediaPermissionRequest(GeckoSession session,
+                                             String uri,
+                                             MediaSource[] video,
+                                             MediaSource[] audio,
+                                             MediaCallback callback) {
+            MediaSource selectedVideo = (video != null && video.length > 0) ? video[0] : null;
+            MediaSource selectedAudio = (audio != null && audio.length > 0) ? audio[0] : null;
+            callback.grant(selectedVideo, selectedAudio);
+        }
+    }
+
     protected void initWebView() {
         this.webviewSession=new GeckoSession();
         this.webviewSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
 
         });
+        this.webviewSession.setPermissionDelegate(new MyPermissionDelegate());
         this.webviewSession.open(geckoRuntime);
         GeckoView wv=new GeckoView(this);
         wv.setSession(this.webviewSession);
