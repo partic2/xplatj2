@@ -55,9 +55,18 @@ namespace pxprpc_PxseedLoader{
         pxprpc_txikijs::SetTjsStartupDir(pxseedLoaderDataDir);
         
         auto tjsWrap=new pxprpc_txikijs::TjsRuntimeWrap();
-        tjsWrap->init([tjsWrap]()->void {
+        tjsWrap->init([tjsWrap](const char *err)->void {
+            if(err!=nullptr){
+                std::cerr<<"[txikijs]:initialize failed:"<<err<<std::endl;
+                pxseedLoaderRequestExit();
+                return;
+            }
             std::cerr<<"[txikijs]:initialize done.importing '"<<pxseedLoaderDataDir+pathPartSep+"boot0.js'"<<std::endl;
-            tjsWrap->runJs(string{"import(String.raw`"}+(pxseedLoaderDataDir+pathPartSep+"boot0.js")+"`);undefined;");
+            auto runErr=tjsWrap->runJs(string{"import(String.raw`"}+(pxseedLoaderDataDir+pathPartSep+"boot0.js")+"`);undefined;");
+            if(!runErr.empty()){
+                std::cerr<<"[txikijs]:failed to import '"<<pxseedLoaderDataDir+pathPartSep+"boot0.js':"<<runErr<<std::endl;
+                pxseedLoaderRequestExit();
+            }
         });
     }
 

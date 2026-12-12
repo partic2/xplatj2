@@ -66,14 +66,14 @@ std::vector<std::function<JSValue(TjsRuntimeWrap *thisWrap, JSContext *ctx,
 static JSValue embedtlsSslFunc2026(JSContext *ctx, JSValue this_val, int argc,
                                    JSValue *argv) {
   int32_t index=0;
-  int ok = JS_ToInt32(ctx, &index, argv[0]);
-  auto classId=JS_GetClassID(this_val);
-            if(classId==JS_INVALID_CLASS_ID){
-                return JS_EXCEPTION;
-            }
-  if (index < embedtlsSslFunc2026List.size()) {
-    auto thisWrap = static_cast<TjsRuntimeWrap *>(
-        JS_GetOpaque(this_val, classId));
+  if(JS_ToInt32(ctx, &index, argv[0])<0){
+    return JS_EXCEPTION;
+  }
+  if (index >= 0 && (size_t)index < embedtlsSslFunc2026List.size()) {
+    auto thisWrap = getThisWrap(this_val);
+    if (thisWrap == nullptr) {
+      return JS_ThrowTypeError(ctx, "invalid __pxprpc4tjs__ receiver");
+    }
     return embedtlsSslFunc2026List[index](thisWrap, ctx, argc, argv);
   } else {
     return JS_UNDEFINED;
@@ -278,10 +278,10 @@ public:
   }
 };
 
-class SslServer : public pxprpc::PxpObject {
+class SslServer : public PxpStoreObject {
 public:
   SslServerAsync *value = nullptr;
-  SslServer() { value = new SslServerAsync(); }
+  SslServer():PxpStoreObject(PxpStoreObject::kindSslServer) { value = new SslServerAsync(); }
   virtual ~SslServer() {
     if (value)
       value->deinitAndDelete();
@@ -298,10 +298,10 @@ int __mbedtls_ssl_recv_client(void *ctx, unsigned char *buf, size_t len) {
   return cppctx->tlsReadCipherRecvBuffer(buf, len);
 }
 
-class SslClient : public pxprpc::PxpObject {
+class SslClient : public PxpStoreObject {
 public:
   SslClientAsync *value = nullptr;
-  SslClient() { value = new SslClientAsync(); }
+  SslClient():PxpStoreObject(PxpStoreObject::kindSslClient) { value = new SslClientAsync(); }
   virtual ~SslClient() {
     if (value != nullptr) {
       value->deinitAndDelete();
@@ -318,8 +318,9 @@ void init() {
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
     // 1 mbedtls.newSslClient
-    auto r = new SslClient();
     auto hostnameC = JS_ToCString(ctx, argv[1]);
+    if (hostnameC == nullptr) return JS_EXCEPTION;
+    auto r = new SslClient();
     r->value->hostname = string(hostnameC);
     JS_FreeCString(ctx, hostnameC);
     auto err = r->value->configure();
@@ -332,37 +333,40 @@ void init() {
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
     // 2 mbedtls.readCipherSendBuffer
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslClient *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslClient>(thisWrap, i1, PxpStoreObject::kindSslClient);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslClient object index");
     JSValue ret = JS_UNDEFINED;
     size_t maxSize = 0;
     auto buf = JS_GetUint8Array(ctx, &maxSize, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     ret = JS_NewInt32(ctx, ssl->value->readCipherSendBuffer(buf, maxSize));
     return ret;
   });
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
     // 3 mbedtls.writeCipherRecvBuffer
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslClient *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslClient>(thisWrap, i1, PxpStoreObject::kindSslClient);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslClient object index");
     size_t size;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     int32_t ret = ssl->value->writeCipherRecvBuffer(buf, size);
     return JS_NewInt32(ctx, ret);
   });
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
     // 4 mbedtls.ssl.writePlain
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslClient *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslClient>(thisWrap, i1, PxpStoreObject::kindSslClient);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslClient object index");
     size_t size;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     auto writeCount = ssl->value->writePlain(buf, size);
     if (writeCount == MBEDTLS_ERR_SSL_WANT_WRITE ||
         writeCount == MBEDTLS_ERR_SSL_WANT_READ) {
@@ -376,12 +380,13 @@ void init() {
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
     // 5 mbedtls.ssl.readPlain
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslClient *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslClient>(thisWrap, i1, PxpStoreObject::kindSslClient);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslClient object index");
     size_t size;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     auto readCount = ssl->value->readPlain(buf, size);
     if (readCount == MBEDTLS_ERR_SSL_WANT_WRITE ||
         readCount == MBEDTLS_ERR_SSL_WANT_READ) {
@@ -415,12 +420,13 @@ void init() {
   // 7 mbedtls.server.readCipherFromClient(objId, buf) -> int
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslServer *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslServer>(thisWrap, i1, PxpStoreObject::kindSslServer);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslServer object index");
     size_t maxSize = 0;
     auto buf = JS_GetUint8Array(ctx, &maxSize, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     int ret = ssl->value->readCipherToClient(buf, maxSize);
     return JS_NewInt32(ctx, ret);
   });
@@ -428,12 +434,13 @@ void init() {
   // 8 mbedtls.server.writeCipherToClient(objId, buf) -> int
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslServer *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslServer>(thisWrap, i1, PxpStoreObject::kindSslServer);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslServer object index");
     size_t size = 0;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     int ret = ssl->value->writeCipherFromClient(buf, size);
     return JS_NewInt32(ctx, ret);
   });
@@ -441,12 +448,13 @@ void init() {
   // 9 mbedtls.server.writePlain(objId, buf) -> int
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslServer *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslServer>(thisWrap, i1, PxpStoreObject::kindSslServer);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslServer object index");
     size_t size = 0;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     auto writeCount = ssl->value->writePlain(buf, size);
     if (writeCount == MBEDTLS_ERR_SSL_WANT_WRITE ||
         writeCount == MBEDTLS_ERR_SSL_WANT_READ) {
@@ -461,12 +469,13 @@ void init() {
   // 10 mbedtls.server.readPlain(objId, buf) -> int
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslServer *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslServer>(thisWrap, i1, PxpStoreObject::kindSslServer);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslServer object index");
     size_t size = 0;
     auto buf = JS_GetUint8Array(ctx, &size, argv[2]);
+    if (buf == nullptr) return JS_EXCEPTION;
     auto readCount = ssl->value->readPlain(buf, size);
     if (readCount == MBEDTLS_ERR_SSL_WANT_WRITE ||
         readCount == MBEDTLS_ERR_SSL_WANT_READ) {
@@ -479,10 +488,10 @@ void init() {
   // 11 mbedtls.server.handshake(objId) -> int
   embedtlsSslFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                        int argc, JSValue *argv) -> JSValue {
-    int32_t i1;
-    JS_ToInt32(ctx, &i1, argv[1]);
-    auto ssl = static_cast<SslServer *>(thisWrap->objStore[i1]);
-    if(ssl==nullptr)return JS_EXCEPTION;
+    int32_t i1=-1;
+    if (JS_ToInt32(ctx, &i1, argv[1]) < 0) return JS_EXCEPTION;
+    auto ssl = objStoreAt<SslServer>(thisWrap, i1, PxpStoreObject::kindSslServer);
+    if(ssl==nullptr)return JS_ThrowTypeError(ctx, "invalid SslServer object index");
     int ret = ssl->value->handshake();
     if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
       return JS_NewInt32(ctx, 0);

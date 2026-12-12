@@ -25,25 +25,17 @@ std::vector<std::function<JSValue(TjsRuntimeWrap *thisWrap, JSContext *ctx,
 
 static JSValue widccjitFunc2026(JSContext *ctx, JSValue this_val, int argc,
                                 JSValue *argv) {
-  int32_t i32;
-  JS_ToInt32(ctx, &i32, argv[0]);
-  if (i32 >= 0 && i32 < (int)widccjitFunc2026List.size()) {
-    auto classId = JS_GetClassID(this_val);
-    if (classId == JS_INVALID_CLASS_ID) {
-      return JS_EXCEPTION;
+  int32_t i32=-1;
+  if (JS_ToInt32(ctx, &i32, argv[0]) < 0) return JS_EXCEPTION;
+  if (i32 >= 0 && (size_t)i32 < widccjitFunc2026List.size()) {
+    auto thisWrap = getThisWrap(this_val);
+    if (thisWrap == nullptr) {
+      return JS_ThrowTypeError(ctx, "invalid __pxprpc4tjs__ receiver");
     }
-    auto thisWrap = static_cast<TjsRuntimeWrap *>(
-        JS_GetOpaque(this_val, classId));
     return widccjitFunc2026List[i32](thisWrap, ctx, argc, argv);
   } else {
     return JS_UNDEFINED;
   }
-}
-
-static pxprpc::PxpObject *widccObjectAt(TjsRuntimeWrap *thisWrap, int32_t id) {
-  if (!thisWrap || id < 0 || (size_t)id >= thisWrap->objStore.size())
-    return nullptr;
-  return thisWrap->objStore[id];
 }
 
 static JSValue widccAddressValue(JSContext *ctx, void *address) {
@@ -59,21 +51,22 @@ struct WidccRuntimeState {
   }
 };
 
-class WrtRuntime : public pxprpc::PxpObject {
+class WrtRuntime : public PxpStoreObject {
 public:
   std::shared_ptr<WidccRuntimeState> state;
-  WrtRuntime(WidccRT *rt) {
+  WrtRuntime(WidccRT *rt) : PxpStoreObject(PxpStoreObject::kindWidccRuntime) {
     state = std::make_shared<WidccRuntimeState>();
     state->rt = rt;
   }
 };
 
-class WrtModule : public pxprpc::PxpObject {
+class WrtModule : public PxpStoreObject {
 public:
   std::shared_ptr<WidccRuntimeState> state;
   WidccCode *code = nullptr;
   WrtModule(std::shared_ptr<WidccRuntimeState> state, WidccCode *code)
-      : state(state), code(code) {}
+      : PxpStoreObject(PxpStoreObject::kindWidccModule), state(state),
+        code(code) {}
   void unload() {
     if (code && state->rt) {
       widcc_rt_unload_code(state->rt, code);
@@ -83,14 +76,15 @@ public:
   virtual ~WrtModule() { unload(); }
 };
 
-class WrtSymbol : public pxprpc::PxpObject {
+class WrtSymbol : public PxpStoreObject {
 public:
   std::shared_ptr<WidccRuntimeState> state;
   string name;
   void *address = nullptr;
   WrtSymbol(std::shared_ptr<WidccRuntimeState> state, const string &name,
             void *address)
-      : state(state), name(name), address(address) {}
+      : PxpStoreObject(PxpStoreObject::kindWidccSymbol), state(state),
+        name(name), address(address) {}
 };
 
 // widcc generates ordinary host machine code, so calls go through the C ABI.
@@ -131,8 +125,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_UNDEFINED;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (rt && rt->state->rt) {
       widcc_rt_free(rt->state->rt);
       rt->state->rt = nullptr;
@@ -144,8 +138,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NewBool(ctx, 0);
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -167,8 +161,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NewBool(ctx, 0);
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -190,8 +184,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NULL;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) return JS_NULL;
     const char *name = JS_ToCString(ctx, argv[2]);
     if (!name) return JS_NULL;
@@ -207,8 +201,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NULL;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -229,8 +223,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_UNDEFINED;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -267,8 +261,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NULL;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -292,8 +286,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NULL;
-    auto rt = static_cast<WrtRuntime *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto rt = objStoreAt<WrtRuntime>(thisWrap, id, PxpStoreObject::kindWidccRuntime);
     if (!rt || !rt->state->rt) {
       return JS_NewPlainError(ctx, "invalid runtime");
     }
@@ -311,8 +305,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NewBool(ctx, 0);
-    auto mod = static_cast<WrtModule *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto mod = objStoreAt<WrtModule>(thisWrap, id, PxpStoreObject::kindWidccModule);
     if (!mod || !mod->code) return JS_NewBool(ctx, 0);
     mod->unload();
     return JS_NewBool(ctx, 1);
@@ -322,8 +316,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NewBigInt64(ctx, 0);
-    auto sym = static_cast<WrtSymbol *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto sym = objStoreAt<WrtSymbol>(thisWrap, id, PxpStoreObject::kindWidccSymbol);
     if (!sym) return JS_NewBigInt64(ctx, 0);
     return widccAddressValue(ctx, sym->address);
   });
@@ -334,8 +328,8 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int32_t id;
-    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_NULL;
-    auto sym = static_cast<WrtSymbol *>(widccObjectAt(thisWrap, id));
+    if (JS_ToInt32(ctx, &id, argv[1]) < 0) return JS_EXCEPTION;
+    auto sym = objStoreAt<WrtSymbol>(thisWrap, id, PxpStoreObject::kindWidccSymbol);
     if (!sym || !sym->address) {
       return JS_NewPlainError(ctx, "invalid symbol");
     }

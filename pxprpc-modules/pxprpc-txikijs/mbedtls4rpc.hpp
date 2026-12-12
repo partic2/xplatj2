@@ -125,10 +125,11 @@ namespace pxprpc_txikijs{
                             pxprpc_rtbridge_host::rejectTS(ret,"mbedtls error code:"+std::to_string(r));
                         }
                     }else if(alg=="SHA512"){
-                        uint8_t buf[32];
+                        //mbedtls_sha512() writes 64 bytes for SHA-512.
+                        uint8_t buf[64];
                         int r=mbedtls_sha512(std::get<1>(input),std::get<0>(input),buf,0);
                         if(r==0){
-                            pxprpc_rtbridge_host::resolveTS(ret,buf,48);
+                            pxprpc_rtbridge_host::resolveTS(ret,buf,64);
                         }else{
                             pxprpc_rtbridge_host::rejectTS(ret,"mbedtls error code:"+std::to_string(r));
                         }
