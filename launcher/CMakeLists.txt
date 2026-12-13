@@ -56,10 +56,21 @@ set(PXPRPC_RTBRIDGE_BUILD_EXE OFF)
 
 add_executable(launcher launcher.c)
 
+# Test runner: run a JS file in the tjs runtime, see tests/tjsrun.c.
+add_executable(tjsrun tests/tjsrun.c)
+
 
 if(LINUX AND NOT ANDROID)
   target_link_libraries(launcher dl)
+  target_link_libraries(tjsrun dl)
 endif()
+
+# Keep the JS unit tests next to the runner, so "tjsrun js/run-all.js" works
+# from the build dir.
+add_custom_target(tjsrun_js ALL
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_LIST_DIR}/tests/js" "$<TARGET_FILE_DIR:tjsrun>/js")
+add_dependencies(tjsrun tjsrun_js)
 
 add_subdirectory(${DEPS_SOURCE_DIRS}/SDL ./build-sdl EXCLUDE_FROM_ALL)
 add_subdirectory(${DEPS_SOURCE_DIRS}/widcc-jit ./build-widcc-jit EXCLUDE_FROM_ALL)

@@ -426,8 +426,8 @@ void init() {
                                     int argc, JSValue *argv) -> JSValue {
     int64_t address = 0;
     int32_t length = 0;
-    if (JS_ToInt64Ext(ctx, &address, argv[1]) < 0) return JS_NULL;
-    JS_ToInt32(ctx, &length, argv[2]);
+    if (JS_ToInt64Ext(ctx, &address, argv[1]) < 0) return JS_EXCEPTION;
+    if (JS_ToInt32(ctx, &length, argv[2]) < 0) return JS_EXCEPTION;
     if (!address || length < 0) {
       return JS_NewPlainError(ctx, "invalid address or length");
     }
@@ -439,10 +439,12 @@ void init() {
   widccjitFunc2026List.push_back([](TjsRuntimeWrap *thisWrap, JSContext *ctx,
                                     int argc, JSValue *argv) -> JSValue {
     int64_t address = 0;
-    if (JS_ToInt64Ext(ctx, &address, argv[1]) < 0) return JS_NULL;
+    if (JS_ToInt64Ext(ctx, &address, argv[1]) < 0) return JS_EXCEPTION;
     size_t dataLen = 0;
+    //JS_GetUint8Array already sets a TypeError when the value is not a typed
+    //array; replacing it keeps the context free of a pending exception.
     uint8_t *data = JS_GetUint8Array(ctx, &dataLen, argv[2]);
-    if (!data) return JS_NewPlainError(ctx, "data must be a Uint8Array");
+    if (!data) return JS_ThrowTypeError(ctx, "data must be a Uint8Array");
     if (dataLen == 0) return JS_UNDEFINED;
     if (!address) {
       return JS_NewPlainError(ctx, "invalid address");

@@ -48,26 +48,71 @@ namespace pxprpc_PxseedLoader{
         uv_sem_post(&exitRequested);
     }
 
+    //Start failures are reported asynchronously on the JS thread, remember the
+    //result so an embedder can exit with a non-zero code after the exit request.
+    int lastStartFailed=0;
+
+    //Escape a path into a JS double quoted string literal.
+    string jsStringLiteral(const string &s){
+        string r("\"");
+        for(size_t i=0;i<s.size();i++){
+            unsigned char c=(unsigned char)s[i];
+            switch(c){
+                case '\\': r+="\\\\"; break;
+                case '"': r+="\\\""; break;
+                case '\n': r+="\\n"; break;
+                case '\r': r+="\\r"; break;
+                case '\t': r+="\\t"; break;
+                default:
+                    if(c<0x20){
+                        char buf[8];
+                        snprintf(buf,sizeof(buf),"\\u%04x",c);
+                        r+=buf;
+                    }else{
+                        r+=(char)c;
+                    }
+            }
+        }
+        r+="\"";
+        return r;
+    }
+
     //NOTE:Will leak TJS Runtime, So only call once for one process.
-    void tjsstart(){
+    //When exitOnImportError is set, a failed entry import exits the process with
+    //code 1 instead of leaving the embedder waiting for an exit request forever.
+    void tjsstartWithScript(const string &jsAbsPath,bool exitOnImportError){
         std::cerr<<"[txikijs]:initializing."<<std::endl;
         pxprpc_txikijs::init();
         pxprpc_txikijs::SetTjsStartupDir(pxseedLoaderDataDir);
+        string jsPathLiteral=jsStringLiteral(jsAbsPath);
+        string jsCode="import("+jsPathLiteral+").catch(function(e){"
+            "var msg=(e&&e.stack)||String(e);"
+            "if(typeof console!=='undefined'){console.error('[txikijs]:failed to import '+("+jsPathLiteral+")+': '+msg);}";
+        if(exitOnImportError){
+            jsCode+="if(typeof tjs!=='undefined'&&tjs.exit){tjs.exit(1);}";
+        }
+        jsCode+="});undefined;";
         
         auto tjsWrap=new pxprpc_txikijs::TjsRuntimeWrap();
-        tjsWrap->init([tjsWrap](const char *err)->void {
+        tjsWrap->init([tjsWrap,jsAbsPath,jsCode](const char *err)->void {
             if(err!=nullptr){
                 std::cerr<<"[txikijs]:initialize failed:"<<err<<std::endl;
+                lastStartFailed=1;
                 pxseedLoaderRequestExit();
                 return;
             }
-            std::cerr<<"[txikijs]:initialize done.importing '"<<pxseedLoaderDataDir+pathPartSep+"boot0.js'"<<std::endl;
-            auto runErr=tjsWrap->runJs(string{"import(String.raw`"}+(pxseedLoaderDataDir+pathPartSep+"boot0.js")+"`);undefined;");
+            std::cerr<<"[txikijs]:initialize done.importing '"<<jsAbsPath<<"'"<<std::endl;
+            auto runErr=tjsWrap->runJs(jsCode);
             if(!runErr.empty()){
-                std::cerr<<"[txikijs]:failed to import '"<<pxseedLoaderDataDir+pathPartSep+"boot0.js':"<<runErr<<std::endl;
+                std::cerr<<"[txikijs]:failed to import '"<<jsAbsPath<<"':"<<runErr<<std::endl;
+                lastStartFailed=1;
                 pxseedLoaderRequestExit();
             }
         });
+    }
+
+    void tjsstart(){
+        tjsstartWithScript(pxseedLoaderDataDir+pathPartSep+"boot0.js",false);
     }
 
     pxprpc_rtbridge_host::TcpPxpRpcServer *pxprpcServer=nullptr;
@@ -223,6 +268,29 @@ extern "C"{
         if(waitExitRequested){
             pxprpc_PxseedLoader::waitForPxseedLoaderExit();
         }
+    }
+
+    //Override the data dir computed from the exe path. Must be called after the
+    //runtime bridge is inited and before xplat_tjsloader_start_script_file.
+    extern void xplat_tjsloader_set_data_dir(const char *dataDir){
+        if(dataDir!=nullptr){
+            pxprpc_PxseedLoader::pxseedLoaderDataDir=dataDir;
+        }
+    }
+
+    //Same as xplat_tjsloader_start_once, but import the given JS file instead of
+    //"boot0.js". Used by the test runner (launcher/tests/tjsrun.c).
+    extern void xplat_tjsloader_start_script_file(const char *jsFilePath,int waitExitRequested){
+        pxprpc_PxseedLoader::init();
+        pxprpc_PxseedLoader::tjsstartWithScript(jsFilePath==nullptr?pxprpc_PxseedLoader::string():pxprpc_PxseedLoader::string(jsFilePath),true);
+        if(waitExitRequested){
+            pxprpc_PxseedLoader::waitForPxseedLoaderExit();
+        }
+    }
+
+    //0 if the script was imported, 1 if the runtime or the script start failed.
+    extern int xplat_tjsloader_get_last_start_result(){
+        return pxprpc_PxseedLoader::lastStartFailed;
     }
     
 }

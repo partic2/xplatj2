@@ -29,7 +29,9 @@ assets. `pxseedloader` is only responsible for:
 | Path | Role |
 | --- | --- |
 | `launcher/launcher.c` | Tiny C `main()`. Sets cwd, prepares `./data`, `dlopen`s `libpxprpc_rtbridge`, calls the loader entry. |
-| `launcher/CMakeLists.txt` | Builds `launcher` plus libuv / SDL / widcc-jit / txiki.js / simpleffi / `pxprpc_rtbridge` from `deps/`. |
+| `launcher/tests/tjsrun.c` | Test runner: same bootstrap as `launcher.c`, but imports the JS file given on the command line (section 11). |
+| `launcher/tests/js/` | JS unit tests for the loader (`run-all.js`, `testlib.js`, `*.test.js`). |
+| `launcher/CMakeLists.txt` | Builds `launcher`, `tjsrun`, plus libuv / SDL / widcc-jit / txiki.js / simpleffi / `pxprpc_rtbridge` from `deps/`. |
 | `launcher/build.sh`, `launcher/build_config.txt` | Developer entry point; just runs `pxseed-cli ... defaultBuild()`. The config file is evaluated as **JavaScript**. |
 | `deps/PxpRpc/runtime_bridge/` | `pxprpc_rtbridge`: the DLL that hosts the uv loop, the module table and the pipe/TCP transports. |
 | `pxprpc-modules/pxprpc-pxseedloader/init.hpp` | The loader module itself (`pxprpc_PxseedLoader.*` RPCs, `xplat_tjsloader_start_once`). |
@@ -95,8 +97,13 @@ must go through an explicit posting primitive (section 6).
      server, fills `hostFlags` with the compiler/platform macros.
    * `tjsstart()` — `pxprpc_txikijs::init()`,
      `SetTjsStartupDir(pxseedLoaderDataDir)`, create a `TjsRuntimeWrap`, and on
-     its JS thread import `<data>/boot0.js`.
+     its JS thread import `<data>/boot0.js` through
+     `tjsstartWithScript(<path>, exitOnImportError)`.
    * optionally `waitForPxseedLoaderExit()` (semaphore).
+   * The import snippet is `import("<json-escaped path>").catch(...)`, so a
+     failing entry module is printed by JS instead of failing silently. The
+     standalone test runner passes `exitOnImportError = true` and exits 1; the
+     `boot0.js` path keeps the legacy "print, then wait" behaviour.
 5. `res/boot0.js` imports `./pxseed/www/txikirun.js` and calls
    `main('pxseedServer2023/pxseedloaderentry')`. `txikirun.js` (TypeScript
    source: `pxseed/source/partic2/tjshelper/tjsenv.ts`) opens the pipe to the
@@ -161,6 +168,10 @@ Notes:
   `skipDepsCheck=true` while working there.
 * The output directory is what you run: `<toolchain>_release/launcher.exe` +
   `data/res` (the assets tree).
+* The release copy uses a fixed file list (`launcher`, `launcher.exe`,
+  `SDL3.dll`, `libpxprpc_rtbridge.*`), so `tjsrun.exe` stays in the build dir
+  (`launcher/build/<toolchain>/`). Run it with `--data <toolchain>_release/data`
+  or copy it (plus `js/`) next to `data/` yourself (section 11).
 
 ---
 
@@ -282,10 +293,10 @@ On top of that, `bindRpcBridge()` installs a native object on the JS global as
 ```ts
 pipeConnect(name: string): bigint      // open a named pipe io, 0n on failure
 ioSend(io: bigint, data: ArrayBuffer): void
-ioReceive(io: bigint, cb: (err: string, data?: ArrayBuffer) => void): void
+ioReceive(io: bigint, cb: (dataOrError: ArrayBuffer | string) => void): void
 ioReceiveBlock(io: bigint): ArrayBuffer | string   // synchronous, blocks the JS thread
 ioClose(io: bigint): void
-accessMemory(base: bigint, len: number): SharedArrayBuffer
+accessMemory(base: bigint, len: number): ArrayBuffer
 freeObjStore(index: number): void      // release a native handle from a FinalizationRegistry
 ```
 
@@ -307,6 +318,42 @@ Handle discipline:
 * `objStore` indexes are **reused** (`freeObjStore` vector), so an index is only
   meaningful together with its generation/owner. Treat them as handles, not ids.
 
+Two more entries live on the same object. Both are single dispatchers whose
+first argument is an op code, and op 0 returns the size of the op table (a
+capability probe the tests assert on).
+
+`embedtlsSslFunc2026(op, ...)` — TLS as a memory to memory record pump, which is
+how `fetch`/WebSocket shims use it on txiki.js:
+
+| op | meaning |
+| --- | --- |
+| 0 | api size |
+| 1 | `newSslClient(hostname)` → handle |
+| 2 | `readCipherSendBuffer(handle, Uint8Array)` → bytes to send to the peer |
+| 3 | `writeCipherRecvBuffer(handle, Uint8Array)` → bytes received from the peer |
+| 4 | `writePlain(handle, Uint8Array)` → bytes accepted, 0 = needs more records |
+| 5 | `readPlain(handle, Uint8Array)` → bytes read, 0 = needs more records |
+| 6 | `newSslServer(certPem, keyPem)` → handle |
+| 7 | `readCipherToClient`, 8 `writeCipherFromClient` |
+| 9 | `writePlain`, 10 `readPlain`, 11 `handshakeStep` (server side) |
+
+`widccjitFunc2026(op, ...)` — in-process C compilation (widcc):
+
+| op | meaning |
+| --- | --- |
+| 0 | api size |
+| 1 `newRuntime()`, 2 `deleteRuntime(rt)` |
+| 3 `addHostFunction`, 4 `addHostVariable` |
+| 5 `lookup(rt, name)`, 6 `listSymbols(rt)`, 7 `setIncludePaths(rt, paths)` |
+| 8 `loadCode(rt, name, source)`, 9 `loadCodeFile(rt, path)`, 10 `unloadCode(mod)` |
+| 11 `symbolAddress(sym)` |
+| 12 `callFunction(sym, argTypes, args, resultTypes)` |
+| 13 `readMemory(address, len)`, 14 `writeMemory(address, data)` |
+
+`callFunction` takes single character type codes and returns one slot per result
+type (`v` yields `[undefined]`). Invalid handles throw `TypeError` through the
+`objStore` kind check; compile/call failures come back as plain `Error` values.
+
 ---
 
 ## 9. Pitfalls & gotchas
@@ -325,6 +372,11 @@ Handle discipline:
    the next line. Always check the return value; `JS_GetUint8Array` /
    `JS_GetArrayBuffer` / `JS_ToCString` return `nullptr` (with an exception
    already set) — return `JS_EXCEPTION` instead of dereferencing.
+   **The exception must be replaced, not ignored:** returning
+   `JS_NewPlainError(...)` after `JS_GetUint8Array` failed leaves the pending
+   `TypeError` in the context, and every later `eval`/`import` in that runtime
+   fails with that stale error. Use `JS_ThrowTypeError(...)` (or free the
+   exception first). `widccjitFunc2026` op 13/14 had exactly this bug.
 4. **Returning `JS_EXCEPTION` without throwing** produces an empty exception;
    use `JS_ThrowTypeError`/`JS_NewPlainError` so the JS side gets a real message.
 5. **`uv_async_send` after `uv_close`/`TJS_FreeRuntime`** dereferences a freed uv
@@ -353,9 +405,11 @@ Handle discipline:
     `data/pxseedloader-flags.txt` is absent. After changing anything under
     `res/`, delete that file (or the whole `data/`), otherwise the old assets are
     used.
-13. **Windows paths in JS.** `import()` snippets must use `String.raw\`...\``
-    because `pxseedLoaderDataDir` contains backslashes; `pathPartSep` is detected
-    from `uv_exepath()`.
+13. **Windows paths in JS.** `pxseedLoaderDataDir` is built with `pathPartSep`,
+    detected from `uv_exepath()`, so it contains backslashes on Windows. Never
+    paste such a path into JS source by hand (a backtick or `${` breaks a
+    `String.raw` tag); `jsStringLiteral()` in `pxprpc-pxseedloader/init.hpp`
+    produces the escaped `"..."` literal used by the import snippet.
 14. **The current desktop toolchain is 32-bit MinGW** (`MINGW-x86_32`). Never
     truncate a pointer through `int32_t`; `size_t`/`intptr_t` are 32-bit there.
 15. **`processTag` matters on Android.** Activity and service are separate
@@ -364,7 +418,13 @@ Handle discipline:
 16. **RPC output types are not validated.** `para->nextObject()` returns a plain
     `pxprpc::PxpObject*`; a client that passes the wrong object type gets a
     bad `static_cast`. Validate before use when the object comes from an
-    untrusted peer.
+    untrusted peer (a nil pointer is detected, a wrong kind is not).
+17. **Object references are server-side ref-pool indexes.** They come from the
+    client as plain `int32` and must be bounds checked:
+    `pxprpc_server_get_ref()` now returns `NULL` outside the pool and
+    `dereference()` / `freeRef()` / `_pxprpc__stepCall1` / `_pxprpc__stepPoll1`
+    handle that. Before this guard, `RunJs(987654, ...)` read past the pool and
+    crashed the process.
 
 ---
 
@@ -388,16 +448,127 @@ Handle discipline:
   `<data>/stdout_<processTag>.txt` and `<data>/stderr_<processTag>.txt`; TJS
   startup progress and JS import errors are written there.
 * **JS runtime failures.** `pxprpc_txikijs.RunJs` rejects with the JS error
-  message; on the loader side `tjsstart()` prints `failed to import ...` and
-  requests process exit instead of blocking forever in
+  message. On the loader side the `import(...).catch(...)` handler prints
+  `[txikijs]:failed to import <path>: <err>`; `tjsrun` then exits 1, while the
+  `boot0.js` path only prints and keeps waiting in
   `waitForPxseedLoaderExit()`.
 * **Hangs after a worker is created.** Check that the new runtime actually
   imported its entry script: a worker that fails to connect leaves the host
   waiting on `childConnected` (see `PRtbWorkerThread` in `tjsenv.ts`).
+* **Crash with a corrupt stack in a handler.** Run the suite under `gdb` with a
+  command file (`set args --data ... js/run-all.js`, `run`, `bt`). A fault in
+  `Parameter::nextObject()` means a client sent an object index outside the ref
+  pool (see pitfall 17).
+* **Run the unit tests** instead of a manual boot after touching the bindings:
+  `tjsrun --data ../<toolchain>_release/data js/run-all.js` (section 11).
 
 ---
 
-## 11. Known limitations / TODO
+## 11. Test runner & unit tests
+
+`launcher/tests/` contains a standalone JS test runner, built by the same CMake
+project as `launcher` (target `tjsrun`, output in the build dir next to
+`launcher.exe`).
+
+### 11.1 `tjsrun`
+
+`launcher/tests/tjsrun.c` is a clone of `launcher.c`'s bootstrap, except that the
+entry module comes from the command line:
+
+```
+tjsrun [--data <data-dir>] [-n|--no-wait] <js-file>
+```
+
+* Same steps as the launcher: `chdir` to the exe dir, create `./data`, copy
+  `./res` on first run (gated by `data/pxseedloader-flags.txt`), `dlopen`
+  `libpxprpc_rtbridge`, `pxprpc_rtbridge_host_ensureInited()`.
+* `--data DIR` uses `DIR` instead of `<exe-dir>/data` (the `res` copy is
+  skipped) and, on Windows, also points the DLL search path at `DIR/..`. That
+  lets the runner live in `launcher/build/<toolchain>/` while the assets and
+  DLLs stay in `<toolchain>_release/`.
+* The script path is resolved **before** the `chdir`, i.e. relative to the
+  caller's cwd.
+* Exit code: 0 when the script started, 1 when the environment or the script
+  failed to start (`xplat_tjsloader_get_last_start_result()`).
+
+Loader entry points (`extern "C"`, exported by `libpxprpc_rtbridge`):
+
+| Export | Meaning |
+| --- | --- |
+| `xplat_tjsloader_start_once(wait)` | start the production entry, `data/boot0.js` |
+| `xplat_tjsloader_start_script_file(path, wait)` | start an arbitrary JS file, exit 1 if it fails to import |
+| `xplat_tjsloader_set_data_dir(dir)` | override the data dir (call after `ensureInited`, before starting) |
+| `xplat_tjsloader_get_last_start_result()` | 0 = started, 1 = runtime/start failure |
+
+All of them go through
+`pxprpc_PxseedLoader::tjsstartWithScript(path, exitOnImportError)`.
+
+### 11.2 JS suite
+
+`launcher/tests/js/` is copied to `<build-dir>/js` on every build (target
+`tjsrun_js`), so the suite runs as:
+
+```
+cd launcher/build/<toolchain>
+tjsrun --data ../<toolchain>_release/data js/run-all.js
+```
+
+or, when `tjsrun.exe` and `js/` sit next to `data/`:
+
+```
+tjsrun js/run-all.js
+```
+
+* `run-all.js` imports every `*.test.js`, prints one line per case and finishes
+  with `tjs.exit(1)` if any case failed (0 on success, 3 on the 120 s watchdog).
+* `testlib.js` provides `t.test(name, fn)` plus
+  `ok / eq / notEq / eqBytes / throws`. An assertion throws, so only its own
+  case fails.
+* `basics.test.js` — ES environment and the `tjs` global (BigInt,
+  SharedArrayBuffer, TextEncoder/TextDecoder, structuredClone, ESM import,
+  timers).
+* `pxprpc4tjs.test.js` — the `__pxprpc4tjs__` contract: every entry exists, a
+  foreign or unbound receiver throws `TypeError`, `pipeConnect` returns `0n` for
+  an unknown pipe, `ioSend` rejects non-`ArrayBuffer` payloads,
+  `ioSend`/`ioReceiveBlock` with `0n` return `"Invalid io."` instead of
+  crashing, `ioClose(0n)` and `freeObjStore(<out of range>)` are no-ops,
+  `accessMemory` rejects a null range.
+* `bootassets.test.js` — the startup dir
+  (`globalThis[Symbol.for('tjs.internal.core')].__startupdir`) is the loader's
+  data dir and holds `tjs-initialize/all.js`, `boot0.js`,
+  `pxseed/www/txikirun.js`, `pxseed/www/require.js`.
+* `tcpserver.test.js` — one port of the `2048 + 2048*n` sequence accepts a TCP
+  connection (the pxprpc server started by `initPxseedEnviron()`). The exact
+  port depends on other processes on the machine, so the port itself is not
+  asserted.
+* `tls.test.js` — the mbedtls binding is used as a memory to memory record pump:
+  a client and a server are created from `fixtures/tls-server.{crt,key}`, the
+  handshake records are exchanged through the `readCipherSendBuffer` /
+  `writeCipherRecvBuffer` ops, and application data is checked in both
+  directions. Also covers the client/server kind check, a broken certificate and
+  freed handles.
+* `widccjit.test.js` — compiles C in process (`loadCode`), resolves symbols
+  (`lookup`, `listSymbols`, `symbolAddress`), calls them through the C ABI
+  (`callFunction` with `i`/`l`/`v` signatures), checks that a module global
+  persists between calls, exercises `readMemory` and the argument validation of
+  both memory helpers.
+* `worker.test.js` — worker communication: connects to
+  `/pxprpc/runtime_bridge/0` with `pipeConnect`, speaks the pxprpc frame format
+  directly (u32 session, i32 callable, `getFunc` = -1, `freeRef` = -2), then
+  calls `pxprpc_txikijs.NewRuntime` and `pxprpc_txikijs.RunJs` to run JS in a
+  second runtime on its own thread. It verifies that state persists in the
+  worker, that it is not shared with the caller runtime, that a JS exception is
+  reported as a rejected call, and that a freed/invalid runtime handle is
+  rejected.
+* `fixtures/` — small modules imported by the tests, plus the throw-away
+  self-signed TLS identity.
+
+The suite is host-free: it runs in the standalone process, where no Java pipe
+server exists.
+
+---
+
+## 12. Known limitations / TODO
 
 * `mbedtls4rpc.hpp` RPC names are mangled C++ type names
   (`...ssl.newpxprpc_txikijs::__embedtlsBinding::SslClient`) — should be
@@ -409,5 +580,8 @@ Handle discipline:
   documented constraints or delete them.
 * `tjsenv.ts` does not `await` `RunJs`, so a failed worker entry surfaces as an
   unhandled rejection instead of a diagnosed error.
-* No automated tests cover the loader; verification is manual
-  (build → run → check the data dir logs).
+* The JS suite drives the loader RPCs by speaking the pxprpc frame format by
+  hand (`worker.test.js`), so only the functions the tests use are covered:
+  `pxprpc_txikijs.NewRuntime` / `RunJs`, plus `getFunc` / `freeRef`. The
+  `pxprpc_PxseedLoader.*` RPCs, `SetStartupDir` and the `mbedtls4rpc` functions
+  are still only exercised through the Java/Android host.
