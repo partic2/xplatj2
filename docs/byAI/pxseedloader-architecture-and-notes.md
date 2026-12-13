@@ -599,6 +599,51 @@ This run is the regression check for the two bugs the suite found: the pending
 `TypeError` left by `widccjitFunc2026` op 13/14 (pitfall 3) and the unchecked
 ref-pool index in `pxprpc_server_get_ref` (pitfall 17).
 
+### 11.4 txiki.js runtime tests
+
+`deps/txiki.js/tests/js/` covers the engine itself (the `tjs` global installed by
+`tjs-initialize`), not the loader. Same harness, same runner:
+
+```
+cd launcher/build/<toolchain>
+tjsrun --data ../<toolchain>_release/data \
+       ../../../deps/txiki.js/tests/js/run-all.js
+```
+
+| File | Coverage |
+| --- | --- |
+| `engine.test.js` | version/platform/pid, `engine.versions`, `compile` (bytes + module name) + `evalBytecode`, `serialize`/`deserialize` (values only, closures are rejected), base64 and UTF-8 helpers, `gc`, `isArrayBuffer`/`detachArrayBuffer`, `randomUUID` |
+| `fs.test.js` | `makeDir` (recursive), `open`/`write`/`close`, `readFile`, `stat` (`isFile`, `size`), `readDir` (async iterator), `rename`, `copyFile`, `realPath`, `remove` (recursive, swallows `ENOENT`), append mode, `ENOENT` error codes, `statFs` fields |
+| `tcp.test.js` | loopback `listen`/`connect`/`accept` with data in both directions, `localAddress`/`remoteAddress`, the `asyncIterator` form, `ECONNREFUSED` on a closed port, `close()` rejecting a pending `accept()` |
+| `timers.test.js` | delay ordering, `clearTimeout`, microtask before timer, `setInterval`/`clearInterval`, `performance.now` monotonic |
+| `safety.test.js` | the native argument checks that used to crash: `mbedtls_sha1(non-buffer)`, `__tjs_ws_fastXor(<empty mask>, buf)`, `base64ToBuffer(string)`, `spawn(..., {env: {K: Symbol()}})` must throw or return false, never fault |
+
+32 cases. Note `readFile` returns a `Uint8Array`, `bufferToBase64` /
+`base64ToBuffer` both speak bytes (the encoded form is ASCII in a `Uint8Array`),
+and `compile` needs `(sourceBytes, moduleName)` and returns a module value.
+
+The engine has no `Worker`: `src/worker.c`, `polyfills/worker.js`,
+`worker/worker-bootstrap.js` and `core.__worker_bootstrap` were removed, and
+`TJS_NewRuntimeInternal` lost its `is_worker` argument (the runtime is single-VM;
+`core.isWorker` is hardcoded `false`). Extra runtimes are created only by
+pxseedloader over the runtime bridge (`pxprpc_txikijs.NewRuntime`). The
+compression polyfill detects the missing global and falls back to its
+synchronous path, which `engine.test.js` pins down.
+
+An existing `data/` directory still contains the old `polyfills/index.js`, which
+imports the deleted `polyfills/worker.js`, so it has to be refreshed (section 5)
+after pulling this change; otherwise the boot installs a broken `Worker` global.
+
+A follow up audit of `deps/txiki.js/src` fixed five memory-safety defects:
+`tjs__mbedtls_sha1` used the result of `JS_GetUint8Array` without a null check
+(and hashed with an uninitialized length); `tjs_ws_fastXor` divided by a zero
+length mask (`i1 % maskLen`, hard crash); `tjs_base64ToBuffer` had no null check
+and an uninitialized `inlen`; both base64 encoder/decoder wrote into an
+unchecked `js_malloc`; and `mod_process.c` passed `strlen()` the possibly null
+result of `JS_ToCString()` for an `env` value (a Symbol value crashed the
+process). All four are now guarded, and `safety.test.js` covers the three
+JS-reachable ones.
+
 ---
 
 ## 12. Known limitations / TODO
