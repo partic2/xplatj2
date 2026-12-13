@@ -460,7 +460,8 @@ type (`v` yields `[undefined]`). Invalid handles throw `TypeError` through the
   `Parameter::nextObject()` means a client sent an object index outside the ref
   pool (see pitfall 17).
 * **Run the unit tests** instead of a manual boot after touching the bindings:
-  `tjsrun --data ../<toolchain>_release/data js/run-all.js` (section 11).
+  `tjsrun --data ../<toolchain>_release/data js/run-all.js` (section 11). For a
+  handle/thread churn check use `js/stress.js` (section 11.3).
 
 ---
 
@@ -522,8 +523,15 @@ tjsrun js/run-all.js
 * `run-all.js` imports every `*.test.js`, prints one line per case and finishes
   with `tjs.exit(1)` if any case failed (0 on success, 3 on the 120 s watchdog).
 * `testlib.js` provides `t.test(name, fn)` plus
-  `ok / eq / notEq / eqBytes / throws`. An assertion throws, so only its own
-  case fails.
+  `ok / eq / notEq / eqBytes / throws`, and `unwrap()` for the native helpers
+  that *return* an `Error` instead of throwing. An assertion throws, so only its
+  own case fails.
+* `rtb-client.js` — the pxprpc client for the runtime bridge pipe
+  (`RtbClient`, `PxpWriter`, `int32Of`), shared by `worker.test.js` and
+  `stress.js`.
+* `tls-helper.js` — `loadIdentity()` (`fixtures/tls-server.{crt,key}`) and
+  `tlsRoundTrip()`, which drives one handshake plus a payload in each direction
+  and returns both plaintexts.
 * `basics.test.js` — ES environment and the `tjs` global (BigInt,
   SharedArrayBuffer, TextEncoder/TextDecoder, structuredClone, ESM import,
   timers).
@@ -565,6 +573,31 @@ tjsrun js/run-all.js
 
 The suite is host-free: it runs in the standalone process, where no Java pipe
 server exists.
+
+### 11.3 Stress run
+
+`stress.js` is a separate entry point. It keeps one process alive and loops over
+the paths that allocate native handles and threads, which is what exposes reuse
+and teardown bugs that a single pass never reaches:
+
+```
+cd launcher/build/<toolchain>
+tjsrun --data ../<toolchain>_release/data js/stress.js
+```
+
+| Rounds | What it churns |
+| --- | --- |
+| `TLS_ROUNDS = 20` | 20 handshakes, each with a fresh client+server pair, freed afterwards |
+| `WIDCC_ROUNDS = 30` | 30 × `newRuntime` → `loadCode` → `lookup` → `callFunction` → `unloadCode` → `deleteRuntime` |
+| `WORKER_CONNECTIONS × WORKER_RUNTIMES = 2 × 10` | 20 × `NewRuntime` → `RunJs` → `freeRef` on two pipes, re-checking that a freed handle is refused |
+
+The counts are constants at the top of the file. It reuses the same helpers as
+the unit tests, prints one line per round group and exits non-zero on the first
+failed round (3 on a 300 s watchdog). Expect roughly two seconds.
+
+This run is the regression check for the two bugs the suite found: the pending
+`TypeError` left by `widccjitFunc2026` op 13/14 (pitfall 3) and the unchecked
+ref-pool index in `pxprpc_server_get_ref` (pitfall 17).
 
 ---
 

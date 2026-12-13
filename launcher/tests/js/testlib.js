@@ -33,6 +33,14 @@ function bytesOf(value) {
     throw new AssertionError(`expected a buffer, got ${repr(value)}`);
 }
 
+// The native bindings report a recoverable failure by returning an Error value
+// instead of throwing it. Turn that into a real throw, so the current case
+// aborts at the point of the failure.
+export function unwrap(value) {
+    if (value instanceof Error) throw value;
+    return value;
+}
+
 export function createSuite(fileName) {
     return {
         fileName,
