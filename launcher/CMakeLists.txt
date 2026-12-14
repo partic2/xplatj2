@@ -28,6 +28,30 @@ set(BUILD_TESTING OFF)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# AddressSanitizer for Linux test/debug builds. The runtime bridge is dlopen'ed
+# by tjsrun, so every dependency is instrumented as well: address sanitizer only
+# sees code compiled into the library.
+set(_pxseedloader_asan_default OFF)
+if(LINUX AND NOT ANDROID)
+  if(CMAKE_BUILD_TYPE MATCHES "^(Debug|RelWithDebInfo)$")
+    set(_pxseedloader_asan_default ON)
+  endif()
+  if(DEFINED ENV{PXSEEDLOADER_SANITIZE_ADDRESS} AND
+     "$ENV{PXSEEDLOADER_SANITIZE_ADDRESS}" MATCHES "^(1|ON|TRUE|YES|on|true|yes)$")
+    set(_pxseedloader_asan_default ON)
+  endif()
+endif()
+option(PXSEEDLOADER_SANITIZE_ADDRESS "Build with AddressSanitizer (desktop Linux only)" ${_pxseedloader_asan_default})
+if(PXSEEDLOADER_SANITIZE_ADDRESS)
+  if(NOT (LINUX AND NOT ANDROID))
+    message(FATAL_ERROR "PXSEEDLOADER_SANITIZE_ADDRESS is only supported on desktop Linux")
+  endif()
+  message(STATUS "AddressSanitizer enabled for this build")
+  add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address)
+  set(PXSEEDLOADER_SANITIZE_ADDRESS_APPLIED TRUE)
+endif()
+
 
 #Seemed shared object on linux require this options to build shared object.
 if(CMAKE_SYSTEM_NAME STREQUAL Linux)
