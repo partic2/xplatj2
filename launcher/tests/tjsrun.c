@@ -32,6 +32,7 @@
 #else
 #include <dlfcn.h>
 #endif
+#include "../fs_copy.c"
 
 
 static char *current_dir;
@@ -256,11 +257,10 @@ int main(int argc, char *argv[]) {
 
       flagfile = fopen(flagfilepath, "r");
       if(flagfile==NULL){
-        #ifdef __WIN32
-          system("xcopy .\\res .\\data /S /I /Y");
-        #else
-          system("cp -r -T ./res ./data");
-        #endif
+        if(fs_copy_tree("./res","./data")!=0){
+          printf("failed to copy ./res to ./data.\n");
+          return 1;
+        }
         flagfile = fopen(flagfilepath, "r");
       }
       if (flagfile == NULL) {

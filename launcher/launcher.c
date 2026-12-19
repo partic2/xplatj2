@@ -10,6 +10,7 @@
 #elif defined __linux__
 #include <dlfcn.h>
 #endif
+#include "fs_copy.c"
 
 
 
@@ -127,12 +128,10 @@ int main(int argc, char *argv[]) {
     
     flagfile = fopen(flagfilepath, "r");
     if(flagfile==NULL){
-      //implement copy tree by hand?
-      #ifdef __WIN32
-        system("xcopy .\\res .\\data /S /I /Y");
-      #elif defined __linux__
-        system("cp -r -T ./res ./data");
-      #endif
+      if(fs_copy_tree("./res","./data")!=0){
+        printf("failed to copy ./res to ./data.\n");
+        return 1;
+      }
       flagfile = fopen(flagfilepath, "r");
     }
     if (flagfile == NULL) {

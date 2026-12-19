@@ -88,7 +88,8 @@ must go through an explicit posting primitive (section 6).
 
 1. `launcher.c`: `chdir` to the executable directory, create `./data`.
 2. If `./data/pxseedloader-flags.txt` is missing, copy the whole `./res` tree
-   into `./data` (`xcopy` / `cp -r -T`). If it is still missing → `return 1`.
+   into `./data` (`fs_copy_tree` in `launcher/fs_copy.c`, native Win32/POSIX
+   implementation). If it is still missing → `return 1`.
 3. `dlopen("libpxprpc_rtbridge")` → `pxprpc_rtbridge_host_ensureInited()` →
    `xplat_tjsloader_start_once(1)`.
 4. `xplat_tjsloader_start_once(wait)`:
