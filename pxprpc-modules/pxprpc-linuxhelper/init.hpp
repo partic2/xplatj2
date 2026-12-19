@@ -13,6 +13,7 @@ extern "C"{
 
 #include "codec.hpp"
 #include "system.hpp"
+#include "scheduledtask.hpp"
 #include "dialogs.hpp"
 
 #ifdef PXPRPC_LINUXHELPER_HAVE_X11
@@ -33,6 +34,7 @@ namespace pxprpc_linuxhelper{
     void init(){
         if (inited) return;
         registerSystemFunctions();
+        registerScheduledTaskFunctions();
         registerDialogFunctions();
 #ifdef PXPRPC_LINUXHELPER_HAVE_X11
         X11GlobalInit();

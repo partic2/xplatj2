@@ -9,6 +9,7 @@
 #include "window.hpp"
 #include "system.hpp"
 #include "dialogs.hpp"
+#include "scheduledtask.hpp"
 
 namespace pxprpc_win32helpers{
     int inited = 0;
@@ -23,6 +24,7 @@ namespace pxprpc_win32helpers{
         registerWindowFunctions();
         registerSystemFunctions();
         registerDialogFunctions();
+        registerScheduledTaskFunctions();
         inited = 1;
     }
 }

@@ -182,6 +182,58 @@ namespace pxprpc_win32helpers{
         });
     }
 
+    void getConsoleWindowRpc(NamedFunctionPPImpl1::Parameter *, NamedFunctionPPImpl1::AsyncReturn *ret){
+        ret->resolve((int64_t)(intptr_t)GetConsoleWindow());
+    }
+
+    void showConsoleWindowRpc(NamedFunctionPPImpl1::Parameter *para, NamedFunctionPPImpl1::AsyncReturn *ret){
+        int32_t visible = para->nextInt();
+        HWND hwnd = GetConsoleWindow();
+        if (hwnd == nullptr) {
+            ret->reject("No console window attached");
+            return;
+        }
+        ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
+        ret->resolve();
+    }
+
+    void getDiskStatusRpc(NamedFunctionPPImpl1::Parameter *, NamedFunctionPPImpl1::AsyncReturn *ret){
+        DWORD mask = GetLogicalDrives();
+        if (mask == 0) {
+            ret->reject(Win32ErrorString(GetLastError()));
+            return;
+        }
+        auto result = new pxprpc::TableSerializer();
+        result->setColumnsInfo("siilllss",
+            {"root", "driveType", "ready", "totalBytes", "freeBytes", "availableBytes", "volumeName", "fileSystem"});
+        for (int i = 0; i < 26; i++) {
+            if ((mask & (1u << i)) == 0) {
+                continue;
+            }
+            wchar_t root[4] = {(wchar_t)(L'A' + i), L':', L'\\', L'\0'};
+            UINT driveType = GetDriveTypeW(root);
+            ULARGE_INTEGER availableBytes = {};
+            ULARGE_INTEGER totalBytes = {};
+            ULARGE_INTEGER freeBytes = {};
+            BOOL ready = GetDiskFreeSpaceExW(root, &availableBytes, &totalBytes, &freeBytes);
+            wchar_t volumeName[MAX_PATH + 1] = {};
+            wchar_t fileSystem[MAX_PATH + 1] = {};
+            if (ready) {
+                GetVolumeInformationW(root, volumeName, MAX_PATH + 1, nullptr, nullptr, nullptr, fileSystem, MAX_PATH + 1);
+            }
+            result->addValue(WcharToUtf8(std::wstring(root)));
+            result->addValue((int32_t)driveType);
+            result->addValue((int32_t)(ready ? 1 : 0));
+            result->addValue((int64_t)(ready ? totalBytes.QuadPart : 0));
+            result->addValue((int64_t)(ready ? freeBytes.QuadPart : 0));
+            result->addValue((int64_t)(ready ? availableBytes.QuadPart : 0));
+            result->addValue(WcharToUtf8(std::wstring(volumeName)));
+            result->addValue(WcharToUtf8(std::wstring(fileSystem)));
+        }
+        ret->resolve(result->buildSer());
+        delete result;
+    }
+
     void registerSystemFunctions(){
         pxprpc::defaultFuncMap.add(
             (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.GetSystemMetrics", getSystemMetricsRpc)
@@ -203,6 +255,12 @@ namespace pxprpc_win32helpers{
             (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.GetKnownFolder", getKnownFolderRpc)
         ).add(
             (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.MessageBox", messageBoxRpc)
+        ).add(
+            (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.GetConsoleWindow", getConsoleWindowRpc)
+        ).add(
+            (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.ShowConsoleWindow", showConsoleWindowRpc)
+        ).add(
+            (new NamedFunctionPPImpl1())->init("pxprpc_win32helpers.GetDiskStatus", getDiskStatusRpc)
         );
     }
 }

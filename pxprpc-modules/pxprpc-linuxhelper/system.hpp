@@ -7,6 +7,7 @@ extern "C" {
 #include <dirent.h>
 #include <limits.h>
 #include <pwd.h>
+#include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -384,6 +385,222 @@ namespace pxprpc_linuxhelper{
         }
     }
 
+    //Decodes the octal escapes used by /proc/self/mounts (e.g. \040 for space).
+    std::string DecodeMountField(const std::string &value){
+        std::string result;
+        result.reserve(value.size());
+        for (size_t i = 0; i < value.size(); i++) {
+            if (value[i] == '\\' && i + 3 < value.size()
+                && value[i + 1] >= '0' && value[i + 1] <= '7'
+                && value[i + 2] >= '0' && value[i + 2] <= '7'
+                && value[i + 3] >= '0' && value[i + 3] <= '7') {
+                int code = (value[i + 1] - '0') * 64 + (value[i + 2] - '0') * 8 + (value[i + 3] - '0');
+                result.push_back((char)code);
+                i += 3;
+            } else {
+                result.push_back(value[i]);
+            }
+        }
+        return result;
+    }
+
+    int HexDigitValue(char c){
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    //Decodes udev's \xHH escaping used in /dev/disk/by-label names.
+    std::string DecodeUdevName(const std::string &value){
+        std::string result;
+        result.reserve(value.size());
+        for (size_t i = 0; i < value.size(); i++) {
+            if (value[i] == '\\' && i + 3 < value.size() && value[i + 1] == 'x') {
+                int hi = HexDigitValue(value[i + 2]);
+                int lo = HexDigitValue(value[i + 3]);
+                if (hi >= 0 && lo >= 0) {
+                    result.push_back((char)(hi * 16 + lo));
+                    i += 3;
+                    continue;
+                }
+            }
+            result.push_back(value[i]);
+        }
+        return result;
+    }
+
+    bool IsPseudoFileSystem(const std::string &fstype){
+        static const char *names[] = {
+            "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "pstore",
+            "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "bpf",
+            "mqueue", "hugetlbfs", "autofs", "rpc_pipefs", "nsfs", "efivarfs",
+            "binfmt_misc", "selinuxfs", "rootfs", "fuse.gvfsd-fuse", "fuse.portal",
+            "sunrpc", "nfsd"
+        };
+        for (auto name : names) {
+            if (fstype == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsNetworkFileSystem(const std::string &fstype){
+        static const char *names[] = {
+            "nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs",
+            "davfs", "davfs2", "9p", "afpfs", "fuse.rclone", "glusterfs", "ceph"
+        };
+        for (auto name : names) {
+            if (fstype == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    //Matches the Win32 drive type values: 0 unknown, 2 removable, 3 fixed,
+    //4 remote, 5 cdrom, 6 ramdisk.
+    int32_t GetLinuxDriveType(const std::string &source, const std::string &mountPoint, const std::string &fstype){
+        if (IsNetworkFileSystem(fstype)) {
+            return 4;
+        }
+        if (fstype == "tmpfs" || fstype == "ramfs") {
+            return 6;
+        }
+        if (source.compare(0, 5, "/dev/") == 0) {
+            std::string devName = source.substr(5);
+            if (devName.find("cdrom") != std::string::npos || devName.find("sr") == 0 || devName.find("cd") == 0) {
+                return 5;
+            }
+            if (mountPoint.compare(0, 7, "/media/") == 0 || mountPoint.compare(0, 11, "/run/media/") == 0) {
+                return 2;
+            }
+            return 3;
+        }
+        return 0;
+    }
+
+    //Finds the filesystem label for a block device through /dev/disk/by-label.
+    std::string FindVolumeLabel(const std::string &source){
+        if (source.compare(0, 5, "/dev/") != 0) {
+            return std::string();
+        }
+        char resolvedSource[PATH_MAX];
+        if (realpath(source.c_str(), resolvedSource) == nullptr) {
+            return std::string();
+        }
+        DIR *dir = opendir("/dev/disk/by-label");
+        if (dir == nullptr) {
+            return std::string();
+        }
+        std::string label;
+        struct dirent *entry = nullptr;
+        while ((entry = readdir(dir)) != nullptr) {
+            std::string name = entry->d_name;
+            if (name == "." || name == "..") {
+                continue;
+            }
+            std::string linkPath = "/dev/disk/by-label/" + name;
+            char resolvedLink[PATH_MAX];
+            if (realpath(linkPath.c_str(), resolvedLink) != nullptr && strcmp(resolvedLink, resolvedSource) == 0) {
+                label = DecodeUdevName(name);
+                break;
+            }
+        }
+        closedir(dir);
+        return label;
+    }
+
+    //Same column layout as the Win32 GetDiskStatus, root is the mount point.
+    void getDiskStatusRpc(NamedFunctionPPImpl1::Parameter *, NamedFunctionPPImpl1::AsyncReturn *ret){
+        std::string content;
+        if (!ReadFileToString("/proc/self/mounts", content)) {
+            ret->reject("Cannot read /proc/self/mounts: " + LastErrnoString());
+            return;
+        }
+        auto result = new pxprpc::TableSerializer();
+        result->setColumnsInfo("siilllss",
+            {"root", "driveType", "ready", "totalBytes", "freeBytes", "availableBytes", "volumeName", "fileSystem"});
+        std::vector<std::string> seenMounts;
+        size_t start = 0;
+        while (start < content.size()) {
+            size_t end = content.find('\n', start);
+            if (end == std::string::npos) {
+                end = content.size();
+            }
+            std::string line = content.substr(start, end - start);
+            start = end + 1;
+            if (line.empty()) {
+                continue;
+            }
+            //Only the first three fields are needed; the rest are mount options.
+            size_t pos = 0;
+            std::string fields[3];
+            bool parsed = true;
+            for (int i = 0; i < 3; i++) {
+                while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) {
+                    pos++;
+                }
+                size_t begin = pos;
+                while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t') {
+                    pos++;
+                }
+                if (begin == pos) {
+                    parsed = false;
+                    break;
+                }
+                fields[i] = line.substr(begin, pos - begin);
+            }
+            if (!parsed) {
+                continue;
+            }
+            std::string source = DecodeMountField(fields[0]);
+            std::string mountPoint = DecodeMountField(fields[1]);
+            std::string fstype = DecodeMountField(fields[2]);
+            if (IsPseudoFileSystem(fstype)) {
+                continue;
+            }
+            bool duplicate = false;
+            for (auto &seen : seenMounts) {
+                if (seen == mountPoint) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+            seenMounts.push_back(mountPoint);
+            int32_t driveType = GetLinuxDriveType(source, mountPoint, fstype);
+            struct statvfs st = {};
+            bool ready = statvfs(mountPoint.c_str(), &st) == 0;
+            int64_t totalBytes = 0;
+            int64_t freeBytes = 0;
+            int64_t availableBytes = 0;
+            if (ready) {
+                unsigned long long frsize = st.f_frsize != 0 ? st.f_frsize : st.f_bsize;
+                totalBytes = (int64_t)((unsigned long long)st.f_blocks * frsize);
+                freeBytes = (int64_t)((unsigned long long)st.f_bfree * frsize);
+                availableBytes = (int64_t)((unsigned long long)st.f_bavail * frsize);
+            }
+            std::string volumeName = FindVolumeLabel(source);
+            if (volumeName.empty()) {
+                volumeName = source;
+            }
+            result->addValue(mountPoint);
+            result->addValue(driveType);
+            result->addValue((int32_t)(ready ? 1 : 0));
+            result->addValue(totalBytes);
+            result->addValue(freeBytes);
+            result->addValue(availableBytes);
+            result->addValue(volumeName);
+            result->addValue(fstype);
+        }
+        ret->resolve(result->buildSer());
+        delete result;
+    }
+
     //Win32 MB_* type bits, mapped onto zenity/kdialog dialogs.
     void messageBoxRpc(NamedFunctionPPImpl1::Parameter *para, NamedFunctionPPImpl1::AsyncReturn *ret){
         std::string title = para->nextString();
@@ -468,6 +685,8 @@ namespace pxprpc_linuxhelper{
             (new NamedFunctionPPImpl1())->init("pxprpc_linuxhelper.GetKnownFolder", getKnownFolderRpc)
         ).add(
             (new NamedFunctionPPImpl1())->init("pxprpc_linuxhelper.MessageBox", messageBoxRpc)
+        ).add(
+            (new NamedFunctionPPImpl1())->init("pxprpc_linuxhelper.GetDiskStatus", getDiskStatusRpc)
         );
     }
 }
